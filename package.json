@@ -1,0 +1,12 @@
+{
+    "description": "Unisci due backup JW Library schema 16 nel browser",
+    "name": "backupunite",
+    "private": true,
+    "scripts": {
+        "check": "node --check docs/js/theme-init.js && node --check docs/js/storage.js && node --check docs/js/app.js && node --check docs/js/merge-worker.js && node --check docs/js/sqlite.js && node --check docs/js/archive.js && node --check docs/js/merge-engine.js && node --check docs/sw.js && node tests/run-tests.mjs",
+        "deploy": "vercel --prod --yes",
+        "start": "python3 -m http.server 8080 --directory docs",
+        "test": "node tests/run-tests.mjs"
+    },
+    "version": "1.5.0"
+}
