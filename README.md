@@ -37,7 +37,7 @@ I test usano solo fixture sintetiche, senza dati personali, e non richiedono dip
 npm run check
 ```
 
-Controllano sintassi, analisi dei conflitti, sottolineature, media/playlist/marker/miniature, file invalidi, schema diverso, hash, percorsi interni non sicuri, struttura PWA/header e compatibilità dell’archivio IndexedDB. La CI GitHub esegue lo stesso comando a ogni pull request e push su `main`.
+Controllano sintassi, analisi dei conflitti, sottolineature, media/playlist/marker/miniature, file invalidi, schema diverso, hash, percorsi interni non sicuri, struttura PWA/header e compatibilità dell’archivio IndexedDB. La CI è pronta in `tests/ci-workflow-proposto.yml`: va copiata una volta in `.github/workflows/ci.yml` da chi ha il permesso Workflows sulla repository (l’app GitHub di Cusco riceve 403 su quel percorso). Da quel momento eseguirà lo stesso comando a ogni pull request e push su `main`.
 
 La pagina `docs/self-test.html` prova nel browser le due fixture incluse in `docs/fixtures/`.
 
