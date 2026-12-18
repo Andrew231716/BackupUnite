@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var mergeError: String?
     @State private var preparedBackupURL: URL?
     @State private var preparationError: String?
+    @State private var isPreparedBackupAvailable = true
     @State private var savedBackups: [StoredBackup] = []
     @State private var isImporting = false
     @State private var exportDocument = JWLibraryDocument()
@@ -36,7 +37,7 @@ struct ContentView: View {
                     if let analysis, !analysis.conflicts.isEmpty { conflictSummaryCard(analysis) }
                     if let mergeSummary { resultCard(mergeSummary) }
                     savedBackupsCard
-                    preparedBackupCard
+                    if isPreparedBackupAvailable { preparedBackupCard }
                     safetyNote
                 }
                 .padding()
@@ -393,7 +394,10 @@ struct ContentView: View {
                         } label: {
                             Image(systemName: "ellipsis.circle")
                                 .font(.title3)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Azioni per \(item.displayName)")
                     }
                     .padding(.vertical, 4)
                     if item.id != savedBackups.prefix(8).last?.id { Divider() }
@@ -573,12 +577,14 @@ struct ContentView: View {
     }
 
     private func prepareBundledBackup() {
-        guard preparedBackupURL == nil, preparationError == nil else { return }
+        guard preparedBackupURL == nil, preparationError == nil, isPreparedBackupAvailable else { return }
         guard let bundled = Bundle.main.url(
             forResource: "UserdataBackup_2026-08-17_Merged",
             withExtension: "jwlibrary"
         ) else {
-            preparationError = "Backup incluso nell’app non trovato."
+            // The personal bundled backup is intentionally not committed to the
+            // repository: hide the card instead of showing a permanent error.
+            isPreparedBackupAvailable = false
             return
         }
         do {

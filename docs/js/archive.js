@@ -3,6 +3,14 @@
 
   const DATABASE_NAME = "userData.db";
   const MANIFEST_NAME = "manifest.json";
+  const MAX_ENTRIES = 20000;
+  const MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
+
+  function archiveError(message) {
+    const error = new Error(message);
+    error.code = "invalidArchive";
+    return error;
+  }
 
   function hexFromBuffer(buffer, pad) {
     const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
@@ -15,7 +23,10 @@
   }
 
   async function sha256Bytes(data) {
-    return new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+    if (!root.crypto || !root.crypto.subtle) {
+      throw archiveError("Questo browser non può verificare il backup in modo sicuro. Aprilo da un indirizzo HTTPS aggiornato e riprova.");
+    }
+    return new Uint8Array(await root.crypto.subtle.digest("SHA-256", data));
   }
 
   async function sha256Hex(data) {
@@ -46,29 +57,110 @@
       "_" + pad(date.getHours()) + "-" + pad(date.getMinutes()) + "-" + pad(date.getSeconds());
   }
 
-  async function extract(buffer) {
-    const zip = await JSZip.loadAsync(buffer);
-    const files = {};
-    const names = Object.keys(zip.files).filter(function (name) {
-      return !zip.files[name].dir && !name.split("/").pop().startsWith(".");
+  function isSafeArchivePath(name) {
+    if (!name || typeof name !== "string") return false;
+    if (name.indexOf("\\") !== -1 || name.indexOf("\0") !== -1) return false;
+    if (name.startsWith("/") || /^[a-zA-Z]:/.test(name)) return false;
+    return name.split("/").every(function (part) {
+      return part !== "" && part !== "." && part !== "..";
     });
-    for (let i = 0; i < names.length; i += 1) {
-      files[names[i]] = await zip.files[names[i]].async("uint8array");
+  }
+
+  function isIgnoredEntry(name) {
+    return name === ".DS_Store" || name.startsWith("__MACOSX/") || name.endsWith("/.DS_Store");
+  }
+
+  async function extract(buffer) {
+    if (!buffer || !buffer.byteLength) {
+      throw archiveError("Il file è vuoto. Scegli un backup .jwlibrary valido e riprova.");
     }
+    let zip;
+    try {
+      zip = await JSZip.loadAsync(buffer);
+    } catch (error) {
+      throw archiveError("Il file non è un backup .jwlibrary leggibile. Controlla di aver scelto il file giusto e riprova.");
+    }
+
+    const entries = Object.keys(zip.files).filter(function (name) {
+      return !zip.files[name].dir && !isIgnoredEntry(name);
+    });
+    if (!entries.length) throw archiveError("Il backup è vuoto. Scegli un altro file .jwlibrary e riprova.");
+    if (entries.length > MAX_ENTRIES) {
+      throw archiveError("Il backup contiene troppi file e non può essere unito in sicurezza in questo browser.");
+    }
+
+    const seen = {};
+    let declaredSize = 0;
+    entries.forEach(function (name) {
+      if (!isSafeArchivePath(name)) {
+        throw archiveError("Il backup contiene un percorso file non sicuro e non può essere aperto.");
+      }
+      if (seen[name]) throw archiveError("Il backup contiene file duplicati e non può essere aperto in sicurezza.");
+      seen[name] = true;
+      const entry = zip.files[name];
+      const size = entry && entry._data && Number(entry._data.uncompressedSize);
+      if (Number.isFinite(size) && size > 0) declaredSize += size;
+    });
+    if (declaredSize > MAX_UNCOMPRESSED_BYTES) {
+      throw archiveError("Il backup è troppo grande per essere unito in sicurezza in questo browser.");
+    }
+
+    const files = {};
+    let actualSize = 0;
+    for (let i = 0; i < entries.length; i += 1) {
+      const name = entries[i];
+      try {
+        files[name] = await zip.files[name].async("uint8array");
+      } catch (error) {
+        throw archiveError("Una parte del backup è danneggiata e non può essere letta. Scegli di nuovo il file e riprova.");
+      }
+      actualSize += files[name].byteLength;
+      if (actualSize > MAX_UNCOMPRESSED_BYTES) {
+        throw archiveError("Il backup è troppo grande per essere unito in sicurezza in questo browser.");
+      }
+    }
+
     const manifestEntry = files[MANIFEST_NAME];
-    if (!manifestEntry) throw new Error("Archivio non valido: manifest.json mancante");
+    if (!manifestEntry) throw archiveError("Backup non valido: manca il file di descrizione interno (manifest.json).");
     let manifest;
     try {
       manifest = JSON.parse(new TextDecoder().decode(manifestEntry));
     } catch (error) {
-      throw new Error("Archivio non valido: manifest.json illeggibile");
+      throw archiveError("Backup non valido: il file di descrizione interno non è leggibile.");
     }
-    const backup = manifest.userDataBackup || {};
-    const schema = backup.schemaVersion == null ? -1 : Number(backup.schemaVersion);
-    if (schema !== 16) throw new Error("Schema " + schema + " non supportato; serve lo schema 16.");
+    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) ||
+        !manifest.userDataBackup || typeof manifest.userDataBackup !== "object" ||
+        Array.isArray(manifest.userDataBackup)) {
+      throw archiveError("Backup non valido: il file di descrizione interno è incompleto.");
+    }
+
+    const backup = manifest.userDataBackup;
+    if (typeof backup.schemaVersion !== "number" || backup.schemaVersion !== 16) {
+      const shown = backup.schemaVersion == null ? "sconosciuto" : String(backup.schemaVersion);
+      const error = new Error("Schema " + shown + " non supportato; serve lo schema 16.");
+      error.code = "unsupportedSchema";
+      throw error;
+    }
+
     const storedDatabaseName = backup.databaseName || DATABASE_NAME;
+    if (typeof storedDatabaseName !== "string" || !isSafeArchivePath(storedDatabaseName) ||
+        storedDatabaseName.indexOf("/") !== -1) {
+      throw archiveError("Backup non valido: il nome del database interno non è sicuro.");
+    }
     const database = files[storedDatabaseName];
-    if (!database) throw new Error("Archivio non valido: database " + storedDatabaseName + " mancante");
+    if (!database || !database.byteLength) {
+      throw archiveError("Backup non valido: manca il database interno.");
+    }
+
+    const expectedHash = typeof backup.hash === "string" ? backup.hash.trim().toLowerCase() : "";
+    if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
+      throw archiveError("Backup non valido: manca il controllo di integrità del database.");
+    }
+    const actualHash = await sha256Hex(database);
+    if (actualHash !== expectedHash) {
+      throw archiveError("Il backup sembra danneggiato: il controllo di integrità non è superato. Non usarlo per il merge; scegli una copia integra.");
+    }
+
     const assetNames = Object.keys(files).filter(function (name) {
       return name !== MANIFEST_NAME && name !== storedDatabaseName;
     }).sort();
@@ -84,9 +176,9 @@
   async function writeManifest(source, outputName, databaseBytes) {
     const now = isoNow();
     const manifest = {
-      version: source.version == null ? 1 : source.version,
+      version: source && typeof source.version === "number" ? source.version : 1,
       name: outputName,
-      type: source.type == null ? 0 : source.type,
+      type: source && typeof source.type === "number" ? source.type : 0,
       userDataBackup: {
         lastModifiedDate: now,
         hash: await sha256Hex(databaseBytes),
@@ -101,10 +193,22 @@
 
   async function createArchive(files) {
     const zip = new JSZip();
-    Object.keys(files).forEach(function (name) {
+    const preferred = [DATABASE_NAME, MANIFEST_NAME];
+    const names = Object.keys(files).sort(function (a, b) {
+      const ai = preferred.indexOf(a);
+      const bi = preferred.indexOf(b);
+      if (ai !== -1 || bi !== -1) return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+      return a.localeCompare(b);
+    });
+    names.forEach(function (name) {
+      if (!isSafeArchivePath(name)) throw archiveError("Nome file interno non sicuro: impossibile creare il backup.");
       zip.file(name, files[name]);
     });
-    return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    return zip.generateAsync({
+      type: "uint8array",
+      compression: "DEFLATE",
+      compressionOptions: { level: 6 }
+    });
   }
 
   root.BackupUniteArchive = {
@@ -115,6 +219,7 @@
     parseDate: parseDate,
     isoNow: isoNow,
     outputStamp: outputStamp,
+    isSafeArchivePath: isSafeArchivePath,
     extract: extract,
     writeManifest: writeManifest,
     createArchive: createArchive

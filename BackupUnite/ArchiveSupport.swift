@@ -25,6 +25,14 @@ enum ArchiveSupport {
         guard schema == 16 else { throw MergeEngineError.unsupportedSchema(schema) }
 
         let storedDatabaseName = backup["databaseName"] as? String ?? databaseName
+        guard !storedDatabaseName.isEmpty,
+              !storedDatabaseName.contains("/"),
+              !storedDatabaseName.contains("\\"),
+              storedDatabaseName != ".",
+              storedDatabaseName != ".."
+        else {
+            throw MergeEngineError.invalidArchive("nome del database interno non sicuro")
+        }
         let databaseURL = destination.appendingPathComponent(storedDatabaseName)
         guard fileManager.fileExists(atPath: databaseURL.path) else {
             throw MergeEngineError.invalidArchive("database \(storedDatabaseName) mancante")

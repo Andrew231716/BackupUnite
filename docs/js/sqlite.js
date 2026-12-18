@@ -51,7 +51,10 @@
 
   function optionalInt(row, key) {
     const value = row[key];
-    return value && value.k === "i" ? value.v : null;
+    if (!value) return null;
+    if (value.k === "i") return value.v;
+    if (value.k === "r" && Number.isInteger(value.v)) return value.v;
+    return null;
   }
 
   function optionalText(row, key) {
@@ -61,13 +64,13 @@
 
   function requireInt(row, key) {
     const value = optionalInt(row, key);
-    if (value === null) throw new Error("Riga database non valida: " + key + " is not an integer");
+    if (value === null) throw new Error("Il database del backup contiene un valore non valido e non può essere unito in sicurezza.");
     return value;
   }
 
   function requireText(row, key) {
     const value = optionalText(row, key);
-    if (value === null) throw new Error("Riga database non valida: " + key + " is not text");
+    if (value === null) throw new Error("Il database del backup contiene un valore non valido e non può essere unito in sicurezza.");
     return value;
   }
 
@@ -190,7 +193,11 @@
 
   SQLiteDatabase.prototype.insert = function (rows, table) {
     if (!rows.length) return;
-    const columns = Object.keys(rows[0]).sort();
+    const columnSet = {};
+    rows.forEach(function (row) {
+      Object.keys(row).forEach(function (column) { columnSet[column] = true; });
+    });
+    const columns = Object.keys(columnSet).sort();
     const placeholders = columns.map(function () { return "?"; }).join(",");
     const sql = "INSERT INTO " + quote(table) + " (" + columns.map(quote).join(",") + ") VALUES (" + placeholders + ")";
     const stmt = this.db.prepare(sql);

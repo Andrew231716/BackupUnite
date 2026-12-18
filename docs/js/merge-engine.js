@@ -18,6 +18,26 @@
     "PlaylistItemMarkerParagraphMap", "Tag", "TagMap", "InputField"
   ];
 
+  const REQUIRED_COLUMNS = {
+    Location: ["LocationId", "Title", "KeySymbol", "BookNumber", "ChapterNumber", "DocumentId", "Track", "IssueTagNumber", "MepsLanguage", "Type", "Specialty", "Edition"],
+    UserMark: ["UserMarkId", "UserMarkGuid", "LocationId", "ColorIndex", "StyleIndex", "Version"],
+    Note: ["NoteId", "Guid", "LocationId", "UserMarkId", "Title", "Content", "LastModified", "Created"],
+    BlockRange: ["BlockRangeId", "UserMarkId", "BlockType", "Identifier", "StartToken", "EndToken"],
+    Bookmark: ["BookmarkId", "LocationId", "PublicationLocationId", "Slot", "Title", "Snippet", "BlockType", "BlockIdentifier"],
+    Tag: ["TagId", "Type", "Name"],
+    TagMap: ["TagMapId", "PlaylistItemId", "LocationId", "NoteId", "TagId", "Position"],
+    InputField: ["LocationId", "TextTag", "Value"],
+    IndependentMedia: ["IndependentMediaId", "Hash", "FilePath"],
+    PlaylistItemAccuracy: ["PlaylistItemAccuracyId", "Description"],
+    PlaylistItem: ["PlaylistItemId", "Accuracy", "ThumbnailFilePath", "Label", "StartTrimOffsetTicks", "EndTrimOffsetTicks", "EndAction"],
+    PlaylistItemIndependentMediaMap: ["PlaylistItemId", "IndependentMediaId", "DurationTicks"],
+    PlaylistItemLocationMap: ["PlaylistItemId", "LocationId", "MajorMultimediaType", "BaseDurationTicks"],
+    PlaylistItemMarker: ["PlaylistItemMarkerId", "PlaylistItemId", "StartTimeTicks", "Label", "DurationTicks", "EndTransitionDurationTicks"],
+    PlaylistItemMarkerBibleVerseMap: ["PlaylistItemMarkerId", "VerseId"],
+    PlaylistItemMarkerParagraphMap: ["PlaylistItemMarkerId", "MepsDocumentId", "ParagraphIndex", "MarkerIndexWithinParagraph"],
+    LastModified: ["LastModified"]
+  };
+
   const HIGHLIGHT_SOURCES = {
     both: ["left", "right"],
     leftOnly: ["left"],
@@ -28,9 +48,9 @@
     const errors = {
       invalidArchive: "Archivio non valido: " + message,
       unsupportedSchema: "Schema " + message + " non supportato; serve lo schema 16.",
-      sqlite: "Errore SQLite: " + message,
-      missingMapping: "Rimappatura ID mancante: " + message,
-      validation: "Validazione fallita: " + message
+      sqlite: "Il database di uno dei backup non è leggibile. Scegli copie integre e riprova.",
+      missingMapping: "Uno dei backup contiene un collegamento interno mancante e non può essere unito in sicurezza.",
+      validation: message
     };
     const error = new Error(errors[kind] || message);
     error.code = kind;
@@ -45,21 +65,31 @@
     const integrityRow = database.query("PRAGMA integrity_check")[0] || {};
     const integrity = integrityRow.integrity_check || Object.values(integrityRow)[0];
     if (!integrity || integrity.k !== "t" || integrity.v !== "ok") {
-      throw engineError("validation", label + ": controllo integrità non superato");
+      throw engineError("validation", "Il backup «" + label + "» sembra danneggiato: il controllo del database non è superato.");
     }
     const foreignKeys = database.query("PRAGMA foreign_key_check");
     if (foreignKeys.length) {
-      throw engineError("validation", label + ": " + foreignKeys.length + " collegamenti non validi");
+      throw engineError("validation", "Il backup «" + label + "» contiene collegamenti interni non validi e non può essere unito in sicurezza.");
     }
     const existing = {};
     database.query("SELECT name FROM sqlite_master WHERE type='table'").forEach(function (row) {
       const name = S.optionalText(row, "name");
       if (name) existing[name] = true;
     });
-    const missing = TABLES.filter(function (table) { return !existing[table]; });
+    const requiredTables = TABLES.concat(["LastModified"]);
+    const missing = requiredTables.filter(function (table) { return !existing[table]; });
     if (missing.length) {
-      throw engineError("validation", label + ": tabelle mancanti: " + missing.join(", "));
+      throw engineError("validation", "Il backup «" + label + "» è incompleto: mancano alcune parti del database schema 16.");
     }
+    requiredTables.forEach(function (table) {
+      const columns = database.tableKinds(table);
+      const missingColumns = (REQUIRED_COLUMNS[table] || []).filter(function (column) {
+        return !Object.prototype.hasOwnProperty.call(columns, column);
+      });
+      if (missingColumns.length) {
+        throw engineError("validation", "Il backup «" + label + "» è incompleto: il database schema 16 non ha la struttura attesa.");
+      }
+    });
   }
 
   function bytesEqual(a, b) {
@@ -86,7 +116,18 @@
         INSERT_ORDER.forEach(function (table) {
           database.insert(rows[table] || [], table);
         });
-        database.execute("UPDATE LastModified SET LastModified=?", [S.text(A.isoNow())]);
+        const lastModifiedRows = database.query("SELECT LastModified FROM LastModified");
+        if (lastModifiedRows.length) {
+          database.execute("UPDATE LastModified SET LastModified=?", [S.text(A.isoNow())]);
+        } else {
+          database.execute("INSERT INTO LastModified (LastModified) VALUES (?)", [S.text(A.isoNow())]);
+        }
+        const sequenceTables = database.query("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'");
+        if (sequenceTables.length) {
+          INSERT_ORDER.forEach(function (table) {
+            database.execute("DELETE FROM sqlite_sequence WHERE name=?", [S.text(table)]);
+          });
+        }
         triggers.forEach(function (trigger) {
           database.execute(S.requireText(trigger, "sql"));
         });
@@ -99,12 +140,12 @@
       database.execute("PRAGMA foreign_keys=ON");
       const violations = database.query("PRAGMA foreign_key_check");
       if (violations.length) {
-        throw engineError("validation", "Il risultato contiene " + violations.length + " collegamenti non validi");
+        throw engineError("validation", "Il backup unito non ha superato il controllo dei collegamenti interni. Gli originali non sono stati modificati; riprova o scegli copie integre.");
       }
       const integrityRow = database.query("PRAGMA integrity_check")[0];
       const integrity = integrityRow ? Object.values(integrityRow)[0] : null;
       if (!integrity || integrity.k !== "t" || integrity.v !== "ok") {
-        throw engineError("validation", "Il database prodotto non supera il controllo di integrità");
+        throw engineError("validation", "Il backup unito non ha superato il controllo di integrità. Gli originali non sono stati modificati; riprova.");
       }
       database.query("PRAGMA journal_mode=DELETE");
       return database.export();
@@ -119,14 +160,23 @@
       const source = pair[0];
       const backup = pair[1];
       backup.assetNames.forEach(function (oldName) {
-        const targetName = (pathMaps[source] && pathMaps[source][oldName]) || oldName;
+        let targetName = (pathMaps[source] && pathMaps[source][oldName]) || oldName;
         const incoming = backup.files[oldName];
         if (!incoming) return;
-        if (output[targetName]) {
-          if (!bytesEqual(output[targetName], incoming) && source === "right") return;
-        } else {
-          output[targetName] = incoming;
+        if (output[targetName] && !bytesEqual(output[targetName], incoming)) {
+          const lastDot = targetName.lastIndexOf(".");
+          const slash = targetName.lastIndexOf("/");
+          const ext = lastDot > slash ? targetName.slice(lastDot) : "";
+          const stem = lastDot > slash ? targetName.slice(0, lastDot) : targetName;
+          let suffix = 2;
+          let candidate = stem + "-merged-" + source + ext;
+          while (output[candidate] && !bytesEqual(output[candidate], incoming)) {
+            candidate = stem + "-merged-" + source + "-" + suffix + ext;
+            suffix += 1;
+          }
+          targetName = candidate;
         }
+        if (!output[targetName]) output[targetName] = incoming;
       });
     });
     return output;
@@ -136,9 +186,11 @@
     const backup = await A.extract(bytes);
     const userData = backup.manifest.userDataBackup || {};
     const expected = userData.hash;
-    if (!expected) throw engineError("invalidArchive", "hash database mancante");
+    if (!expected) throw engineError("invalidArchive", "Backup non valido: manca il controllo di integrità del database.");
     const actual = await A.sha256Hex(backup.database);
-    if (expected !== actual) throw engineError("validation", "Hash database non valido");
+    if (String(expected).toLowerCase() !== actual) {
+      throw engineError("validation", "Il backup unito non ha superato il controllo di integrità. Gli originali non sono stati modificati; riprova.");
+    }
     const database = new S.SQLiteDatabase(backup.database, true);
     try {
       inspect(database, "risultato");
@@ -148,19 +200,22 @@
       const mediaPaths = {};
       for (let i = 0; i < media.length; i += 1) {
         const path = S.requireText(media[i], "FilePath");
+        if (!A.isSafeArchivePath(path)) {
+          throw engineError("validation", "Il backup unito contiene un percorso multimediale non sicuro e non è stato salvato.");
+        }
         mediaPaths[path] = true;
-        if (!assets[path]) throw engineError("validation", "File multimediale mancante: " + path);
-        const stored = S.optionalText(media[i], "Hash");
+        if (!assets[path]) throw engineError("validation", "Nel backup unito manca un file multimediale collegato. Gli originali non sono stati modificati; riprova.");
+        const stored = (S.optionalText(media[i], "Hash") || "").toLowerCase();
         const computed = await A.jwMediaHash(backup.files[path]);
         const computedPadded = await A.sha256Hex(backup.files[path]);
         if (stored !== computed && stored !== computedPadded) {
-          throw engineError("validation", "Hash multimediale non valido: " + path);
+          throw engineError("validation", "Un file multimediale del backup unito non ha superato il controllo di integrità. Gli originali non sono stati modificati; riprova.");
         }
       }
       database.allRows("PlaylistItem").forEach(function (item) {
         const thumbnail = S.optionalText(item, "ThumbnailFilePath");
-        if (thumbnail && !mediaPaths[thumbnail]) {
-          throw engineError("validation", "Miniatura non collegata: " + thumbnail);
+        if (thumbnail && !mediaPaths[thumbnail] && !assets[thumbnail]) {
+          throw engineError("validation", "Nel backup unito manca una miniatura collegata a una playlist. Gli originali non sono stati modificati; riprova.");
         }
       });
     } finally {
@@ -168,7 +223,38 @@
     }
   }
 
-  function DatabaseMerger(leftDb, rightDb, leftManifest, rightManifest, resolutions, highlightMode) {
+  function newGuid() {
+    if (root.crypto && typeof root.crypto.randomUUID === "function") {
+      return root.crypto.randomUUID().toLowerCase();
+    }
+    const bytes = new Uint8Array(16);
+    if (root.crypto && typeof root.crypto.getRandomValues === "function") {
+      root.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
+    return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" +
+      hex.slice(16, 20) + "-" + hex.slice(20);
+  }
+
+  function assertNoDuplicates(rows, keyOf, label, what) {
+    const seen = {};
+    rows.forEach(function (row) {
+      const key = keyOf(row);
+      if (key == null) return;
+      if (seen[key]) {
+        throw engineError("validation", "Il backup «" + label + "» contiene " + what +
+          " duplicati e non può essere unito in sicurezza. Scegli una copia integra.");
+      }
+      seen[key] = true;
+    });
+  }
+
+  function DatabaseMerger(leftDb, rightDb, leftManifest, rightManifest, resolutions, highlightMode, options) {
+    options = options || {};
     this.data = { left: {}, right: {} };
     this.maps = { left: {}, right: {} };
     this.pathMaps = { left: {}, right: {} };
@@ -176,7 +262,17 @@
     this.merged = {};
     this.winnerByMark = {};
     this.resolutions = resolutions || {};
-    this.highlightMode = highlightMode || "both";
+    this.highlightMode = HIGHLIGHT_SOURCES[highlightMode] ? highlightMode : "both";
+    this.assetNames = {
+      left: options.leftAssetNames || [],
+      right: options.rightAssetNames || []
+    };
+    this.sourceNames = {
+      left: options.leftName || "primo backup",
+      right: options.rightName || "secondo backup"
+    };
+    this.playlistIndexes = {};
+    this.markGuidById = { left: {}, right: {} };
     this.conflicts = [];
     const sources = ["left", "right"];
     const self = this;
@@ -196,6 +292,32 @@
         }
       });
       self.blockRangesByMark[source] = grouped;
+    });
+    sources.forEach(function (source) {
+      const label = self.sourceNames[source];
+      (self.data[source].UserMark || []).forEach(function (row) {
+        const id = S.optionalInt(row, "UserMarkId");
+        const guid = S.optionalText(row, "UserMarkGuid");
+        if (id !== null && guid) self.markGuidById[source][id] = guid.toLowerCase();
+      });
+      assertNoDuplicates(self.data[source].UserMark || [], function (row) {
+        const guid = S.optionalText(row, "UserMarkGuid");
+        return guid ? guid.toLowerCase() : null;
+      }, label, "evidenziazioni");
+      assertNoDuplicates(self.data[source].Note || [], function (row) {
+        const guid = S.optionalText(row, "Guid");
+        return guid ? guid.toLowerCase() : null;
+      }, label, "note");
+      assertNoDuplicates(self.data[source].Bookmark || [], function (row) {
+        const publication = S.optionalInt(row, "PublicationLocationId");
+        const slot = S.optionalInt(row, "Slot");
+        return publication === null || slot === null ? null : publication + "|" + slot;
+      }, label, "segnalibri nella stessa posizione");
+      assertNoDuplicates(self.data[source].InputField || [], function (row) {
+        const location = S.optionalInt(row, "LocationId");
+        const tag = S.optionalText(row, "TextTag");
+        return location === null || !tag ? null : location + "|" + tag;
+      }, label, "campi compilati");
     });
     const leftDate = manifestDate(leftManifest);
     const rightDate = manifestDate(rightManifest);
@@ -298,13 +420,20 @@
       if (requireAll && values.some(function (value) { return !value || value.k === "n"; })) return null;
       return prefix + "|" + values.map(S.stable).join("|");
     }
-    const book = key("book", ["BookNumber", "ChapterNumber", "KeySymbol", "MepsLanguage", "Type"], true);
-    let mediaFields = ["KeySymbol", "IssueTagNumber", "MepsLanguage", "DocumentId", "Track", "Type"]
+    const specialty = row.Specialty && row.Specialty.k !== "n" ? row.Specialty : S.text("");
+    const edition = row.Edition && row.Edition.k !== "n" ? row.Edition : S.text("");
+    const bookFields = ["BookNumber", "ChapterNumber", "DocumentId", "Track", "IssueTagNumber", "KeySymbol", "MepsLanguage", "Type"]
       .map(function (field) { return row[field] || S.nullValue(); });
-    if (!mediaFields.some(function (value) { return !value || value.k === "n"; })) {
-      mediaFields = mediaFields.concat([row.Specialty || S.text(""), row.Edition || S.text("")]);
+    const book = bookFields.slice(0, 2).some(function (value) { return !value || value.k === "n"; }) ||
+      [bookFields[5], bookFields[6], bookFields[7]].some(function (value) { return !value || value.k === "n"; })
+      ? null
+      : "book|" + bookFields.concat([specialty, edition]).map(S.stable).join("|");
+    let mediaFields = ["BookNumber", "ChapterNumber", "KeySymbol", "IssueTagNumber", "MepsLanguage", "DocumentId", "Track", "Type"]
+      .map(function (field) { return row[field] || S.nullValue(); });
+    if (!mediaFields.slice(2).some(function (value) { return !value || value.k === "n"; })) {
+      mediaFields = mediaFields.concat([specialty, edition]);
     }
-    const media = mediaFields.slice(0, 6).some(function (value) { return !value || value.k === "n"; })
+    const media = mediaFields.slice(2, 8).some(function (value) { return !value || value.k === "n"; })
       ? null
       : "media|" + mediaFields.map(S.stable).join("|");
     const full = key("full", ["BookNumber", "ChapterNumber", "DocumentId", "Track", "IssueTagNumber", "KeySymbol", "MepsLanguage", "Type", "Specialty", "Edition"], false);
@@ -407,6 +536,13 @@
     return record;
   };
 
+  function formatConflictDate(value) {
+    if (!value) return "—";
+    const date = A.parseDate(value);
+    if (date.getTime() <= -8640000000000000) return value;
+    return date.toLocaleString("it-IT", { dateStyle: "medium", timeStyle: "short" });
+  }
+
   function earlierDateString(a, b) {
     const values = [a, b].filter(Boolean);
     if (!values.length) return null;
@@ -431,7 +567,18 @@
           self.setMap(source, "Note", S.requireInt(original, "NoteId"), match.id);
           const leftDate = A.parseDate(S.optionalText(match.original, "LastModified") || "");
           const rightDate = A.parseDate(S.optionalText(original, "LastModified") || "");
-          const differs = !S.valuesEqual(match.original.Title, original.Title) || !S.valuesEqual(match.original.Content, original.Content);
+          const leftLocation = S.optionalInt(match.original, "LocationId");
+          const rightLocation = S.optionalInt(original, "LocationId");
+          const mappedLeftLocation = leftLocation === null ? null : self.map("left", "Location", leftLocation);
+          const mappedRightLocation = rightLocation === null ? null : self.map(source, "Location", rightLocation);
+          const leftMark = S.optionalInt(match.original, "UserMarkId");
+          const rightMark = S.optionalInt(original, "UserMarkId");
+          const leftMarkGuid = leftMark === null ? null : (self.markGuidById.left[leftMark] || "left:" + leftMark);
+          const rightMarkGuid = rightMark === null ? null : (self.markGuidById[source][rightMark] || source + ":" + rightMark);
+          const differs = !S.valuesEqual(match.original.Title, original.Title) ||
+            !S.valuesEqual(match.original.Content, original.Content) ||
+            mappedLeftLocation !== mappedRightLocation ||
+            leftMarkGuid !== rightMarkGuid;
           if (differs) {
             const conflict = {
               id: "note:" + guid,
@@ -440,12 +587,18 @@
               left: {
                 title: S.optionalText(match.original, "Title") || "Nota senza titolo",
                 preview: S.optionalText(match.original, "Content") || "",
-                details: ["Modificata: " + (S.optionalText(match.original, "LastModified") || "—")]
+                details: [
+                "Modificata: " + formatConflictDate(S.optionalText(match.original, "LastModified")),
+                self.locationDescription("left", leftLocation)
+              ]
               },
               right: {
                 title: S.optionalText(original, "Title") || "Nota senza titolo",
                 preview: S.optionalText(original, "Content") || "",
-                details: ["Modificata: " + (S.optionalText(original, "LastModified") || "—")]
+                details: [
+                "Modificata: " + formatConflictDate(S.optionalText(original, "LastModified")),
+                self.locationDescription(source, rightLocation)
+              ]
               },
               recommended: rightDate > leftDate ? "right" : "left"
             };
@@ -455,7 +608,7 @@
               self.merged.Note[match.index] = self.remapNote(source, original, match.id);
             } else if (resolution === "both") {
               const duplicate = self.remapNote(source, original, nextID);
-              duplicate.Guid = S.text(crypto.randomUUID().toLowerCase());
+              duplicate.Guid = S.text(newGuid());
               self.append(duplicate, "Note");
               self.setMap(source, "Note", S.requireInt(original, "NoteId"), nextID);
               nextID += 1;
@@ -589,22 +742,26 @@
     ["left", "right"].forEach(function (source) {
       self.rows(source, "IndependentMedia").forEach(function (original) {
         const hash = S.requireText(original, "Hash");
+        const hashKey = hash.toLowerCase();
         const oldPath = S.requireText(original, "FilePath");
-        if (source === "right" && byHash[hash]) {
-          const existing = byHash[hash];
+        if (!A.isSafeArchivePath(oldPath)) {
+          throw engineError("validation", "Il backup «" + self.sourceNames[source] + "» contiene un percorso multimediale non sicuro e non può essere unito.");
+        }
+        if (byHash[hashKey]) {
+          const existing = byHash[hashKey];
           self.setMap(source, "IndependentMedia", S.requireInt(original, "IndependentMediaId"), existing.id);
           self.pathMaps[source][oldPath] = existing.path;
           return;
         }
         let targetPath = oldPath;
-        if (usedPaths[targetPath] && usedPaths[targetPath] !== hash) {
+        if (usedPaths[targetPath] && usedPaths[targetPath] !== hashKey) {
           const lastDot = oldPath.lastIndexOf(".");
           const slash = oldPath.lastIndexOf("/");
           const ext = lastDot > slash ? oldPath.slice(lastDot) : "";
           const stem = lastDot > slash ? oldPath.slice(0, lastDot) : oldPath;
           targetPath = stem + "-merged-" + source + "-" + S.requireInt(original, "IndependentMediaId") + ext;
           while (usedPaths[targetPath]) {
-            targetPath = stem + "-merged-" + crypto.randomUUID().slice(0, 8) + ext;
+            targetPath = stem + "-merged-" + newGuid().slice(0, 8) + ext;
           }
         }
         const record = S.cloneRow(original);
@@ -613,35 +770,30 @@
         self.append(record, "IndependentMedia");
         self.setMap(source, "IndependentMedia", S.requireInt(original, "IndependentMediaId"), nextID);
         self.pathMaps[source][oldPath] = targetPath;
-        usedPaths[targetPath] = hash;
-        if (!byHash[hash]) byHash[hash] = { id: nextID, path: targetPath };
+        usedPaths[targetPath] = hashKey;
+        if (!byHash[hashKey]) byHash[hashKey] = { id: nextID, path: targetPath };
         nextID += 1;
       });
     });
   };
 
-  DatabaseMerger.prototype.playlistMemberships = function (source) {
+  DatabaseMerger.prototype.playlistIndex = function (source) {
+    if (this.playlistIndexes[source]) return this.playlistIndexes[source];
     const tags = {};
     this.rows(source, "Tag").forEach(function (row) {
       const id = S.optionalInt(row, "TagId");
       if (id !== null) tags[id] = row;
     });
-    const result = {};
+    const memberships = {};
     this.rows(source, "TagMap").forEach(function (mapping) {
       const item = S.optionalInt(mapping, "PlaylistItemId");
       const tagID = S.optionalInt(mapping, "TagId");
       if (item === null || tagID === null || !tags[tagID] || S.optionalInt(tags[tagID], "Type") !== 2) return;
       const name = S.optionalText(tags[tagID], "Name");
       if (!name) return;
-      result[item] = result[item] || [];
-      result[item].push(name);
+      memberships[item] = memberships[item] || [];
+      memberships[item].push(name);
     });
-    return result;
-  };
-
-  DatabaseMerger.prototype.playlistFingerprint = function (source, item) {
-    const itemID = S.requireInt(item, "PlaylistItemId");
-    const memberships = (this.playlistMemberships(source)[itemID] || []).slice().sort();
     const mediaByID = {};
     const hashByPath = {};
     this.rows(source, "IndependentMedia").forEach(function (row) {
@@ -649,23 +801,18 @@
       if (id !== null) mediaByID[id] = row;
       const path = S.optionalText(row, "FilePath");
       const hash = S.optionalText(row, "Hash");
-      if (path && hash) hashByPath[path] = hash;
+      if (path && hash) hashByPath[path] = hash.toLowerCase();
     });
-    const self = this;
-    const locations = [];
-    this.rows(source, "PlaylistItemLocationMap").forEach(function (mapping) {
-      if (S.optionalInt(mapping, "PlaylistItemId") !== itemID) return;
-      const mappedLocation = self.map(source, "Location", S.requireInt(mapping, "LocationId"));
-      locations.push(mappedLocation + "|" + S.stable(mapping.MajorMultimediaType || S.nullValue()) + "|" + S.stable(mapping.BaseDurationTicks || S.nullValue()));
-    });
-    const media = [];
-    this.rows(source, "PlaylistItemIndependentMediaMap").forEach(function (mapping) {
-      if (S.optionalInt(mapping, "PlaylistItemId") !== itemID) return;
-      const oldMediaID = S.optionalInt(mapping, "IndependentMediaId");
-      const medium = oldMediaID !== null ? mediaByID[oldMediaID] : null;
-      if (!medium) return;
-      media.push(S.stable(medium.Hash || S.nullValue()) + "|" + S.stable(mapping.DurationTicks || S.nullValue()));
-    });
+    function groupByItem(rows) {
+      const grouped = {};
+      rows.forEach(function (row) {
+        const item = S.optionalInt(row, "PlaylistItemId");
+        if (item === null) return;
+        grouped[item] = grouped[item] || [];
+        grouped[item].push(row);
+      });
+      return grouped;
+    }
     const markerChildren = {};
     this.rows(source, "PlaylistItemMarkerBibleVerseMap").forEach(function (verse) {
       const marker = S.optionalInt(verse, "PlaylistItemMarkerId");
@@ -677,18 +824,49 @@
       const marker = S.optionalInt(paragraph, "PlaylistItemMarkerId");
       if (marker === null) return;
       markerChildren[marker] = markerChildren[marker] || [];
-      markerChildren[marker].push("p|" + S.stable(paragraph.MepsDocumentId || S.nullValue()) + "|" + S.stable(paragraph.ParagraphIndex || S.nullValue()) + "|" + S.stable(paragraph.MarkerIndexWithinParagraph || S.nullValue()));
+      markerChildren[marker].push("p|" + S.stable(paragraph.MepsDocumentId || S.nullValue()) + "|" +
+        S.stable(paragraph.ParagraphIndex || S.nullValue()) + "|" +
+        S.stable(paragraph.MarkerIndexWithinParagraph || S.nullValue()));
     });
-    const markers = [];
-    this.rows(source, "PlaylistItemMarker").forEach(function (marker) {
-      if (S.optionalInt(marker, "PlaylistItemId") !== itemID) return;
+    const index = {
+      memberships: memberships,
+      mediaByID: mediaByID,
+      hashByPath: hashByPath,
+      locationsByItem: groupByItem(this.rows(source, "PlaylistItemLocationMap")),
+      mediaByItem: groupByItem(this.rows(source, "PlaylistItemIndependentMediaMap")),
+      markersByItem: groupByItem(this.rows(source, "PlaylistItemMarker")),
+      markerChildren: markerChildren
+    };
+    this.playlistIndexes[source] = index;
+    return index;
+  };
+
+  DatabaseMerger.prototype.playlistFingerprint = function (source, item) {
+    const itemID = S.requireInt(item, "PlaylistItemId");
+    const index = this.playlistIndex(source);
+    const self = this;
+    const memberships = (index.memberships[itemID] || []).slice().sort();
+    const locations = (index.locationsByItem[itemID] || []).map(function (mapping) {
+      const mappedLocation = self.map(source, "Location", S.requireInt(mapping, "LocationId"));
+      return mappedLocation + "|" + S.stable(mapping.MajorMultimediaType || S.nullValue()) + "|" +
+        S.stable(mapping.BaseDurationTicks || S.nullValue());
+    });
+    const media = [];
+    (index.mediaByItem[itemID] || []).forEach(function (mapping) {
+      const oldMediaID = S.optionalInt(mapping, "IndependentMediaId");
+      const medium = oldMediaID !== null ? index.mediaByID[oldMediaID] : null;
+      if (!medium) return;
+      const hash = S.optionalText(medium, "Hash");
+      media.push("t:" + (hash ? hash.toLowerCase() : "") + "|" + S.stable(mapping.DurationTicks || S.nullValue()));
+    });
+    const markers = (index.markersByItem[itemID] || []).map(function (marker) {
       const markerID = S.requireInt(marker, "PlaylistItemMarkerId");
-      const children = (markerChildren[markerID] || []).slice().sort().join(",");
-      markers.push(["Label", "StartTimeTicks", "DurationTicks", "EndTransitionDurationTicks"].map(function (key) {
+      const children = (index.markerChildren[markerID] || []).slice().sort().join(",");
+      return ["Label", "StartTimeTicks", "DurationTicks", "EndTransitionDurationTicks"].map(function (key) {
         return S.stable(marker[key] || S.nullValue());
-      }).join("|") + "|" + children);
+      }).join("|") + "|" + children;
     });
-    const thumbnailHash = hashByPath[S.optionalText(item, "ThumbnailFilePath") || ""] || "";
+    const thumbnailHash = index.hashByPath[S.optionalText(item, "ThumbnailFilePath") || ""] || "";
     const main = ["Label", "StartTrimOffsetTicks", "EndTrimOffsetTicks", "EndAction"].map(function (key) {
       return S.stable(item[key] || S.nullValue());
     }).join("|");
@@ -716,8 +894,12 @@
         record.Accuracy = S.integer(self.map(source, "PlaylistItemAccuracy", S.requireInt(original, "Accuracy")));
         const thumbnail = S.optionalText(original, "ThumbnailFilePath");
         if (thumbnail) {
-          const mappedPath = self.pathMaps[source][thumbnail];
-          if (!mappedPath) throw engineError("missingMapping", "miniatura " + thumbnail);
+          const mappedPath = self.pathMaps[source][thumbnail] ||
+            (self.assetNames[source].indexOf(thumbnail) !== -1 ? thumbnail : null);
+          if (!mappedPath) {
+            throw engineError("validation", "Nel backup «" + self.sourceNames[source] +
+              "» manca la miniatura collegata a una playlist. Scegli una copia integra.");
+          }
           record.ThumbnailFilePath = S.text(mappedPath);
         }
         self.append(record, "PlaylistItem");
@@ -735,7 +917,10 @@
     ["left", "right"].forEach(function (source) {
       self.rows(source, "PlaylistItemMarker").forEach(function (original) {
         const parent = self.map(source, "PlaylistItem", S.requireInt(original, "PlaylistItemId"));
-        const key = parent + "|" + S.requireInt(original, "StartTimeTicks");
+        const key = [parent, "StartTimeTicks", "Label", "DurationTicks", "EndTransitionDurationTicks"]
+          .map(function (field, index) {
+            return index === 0 ? String(field) : S.stable(original[field] || S.nullValue());
+          }).join("|");
         if (seen[key] != null) {
           self.setMap(source, "PlaylistItemMarker", S.requireInt(original, "PlaylistItemMarkerId"), seen[key]);
           return;
@@ -810,7 +995,7 @@
         if (note !== null) key = "note|" + self.map(source, "Note", note);
         else if (location !== null) key = "location|" + self.map(source, "Location", location);
         else if (playlist !== null) key = "playlist|" + self.map(source, "PlaylistItem", playlist);
-        else throw new Error("Riga database non valida: TagMap senza destinazione");
+        else throw engineError("validation", "Uno dei backup contiene un collegamento a una nota, posizione o playlist senza destinazione e non può essere unito in sicurezza.");
         grouped[tag] = grouped[tag] || [];
         grouped[tag].push({ targetKey: key, source: source, original: original });
       });
@@ -905,21 +1090,51 @@
   };
 
   function openDatabases(left, right) {
-    const leftDb = new S.SQLiteDatabase(left.database, true);
-    const rightDb = new S.SQLiteDatabase(right.database, true);
-    inspect(leftDb, left.name);
-    inspect(rightDb, right.name);
-    return { leftDb: leftDb, rightDb: rightDb };
+    let leftDb = null;
+    let rightDb = null;
+    try {
+      leftDb = new S.SQLiteDatabase(left.database, true);
+      inspect(leftDb, left.name);
+      rightDb = new S.SQLiteDatabase(right.database, true);
+      inspect(rightDb, right.name);
+      return { leftDb: leftDb, rightDb: rightDb };
+    } catch (error) {
+      if (leftDb) leftDb.close();
+      if (rightDb) rightDb.close();
+      if (error && error.code) throw error;
+      throw engineError("validation", "Uno dei backup contiene un database non leggibile. Scegli copie integre e riprova.");
+    }
+  }
+
+  async function extractNamed(file, positionLabel) {
+    try {
+      const backup = await A.extract(file && file.buffer);
+      backup.name = (file && file.name) || positionLabel;
+      return backup;
+    } catch (error) {
+      const name = (file && file.name) || positionLabel;
+      const message = error && error.message ? error.message : "File non leggibile.";
+      const wrapped = new Error(positionLabel + " («" + name + "»): " + message);
+      wrapped.code = error && error.code;
+      throw wrapped;
+    }
+  }
+
+  function mergerOptions(left, right) {
+    return {
+      leftName: left.name,
+      rightName: right.name,
+      leftAssetNames: left.assetNames,
+      rightAssetNames: right.assetNames
+    };
   }
 
   async function analyze(leftFile, rightFile, highlightMode) {
-    const left = await A.extract(leftFile.buffer);
-    left.name = leftFile.name;
-    const right = await A.extract(rightFile.buffer);
-    right.name = rightFile.name;
+    const left = await extractNamed(leftFile, "Primo backup");
+    const right = await extractNamed(rightFile, "Secondo backup");
     const opened = openDatabases(left, right);
     try {
-      const merger = new DatabaseMerger(opened.leftDb, opened.rightDb, left.manifest, right.manifest, {}, highlightMode);
+      const merger = new DatabaseMerger(opened.leftDb, opened.rightDb, left.manifest, right.manifest, {}, highlightMode, mergerOptions(left, right));
       const result = merger.run();
       return { leftName: leftFile.name, rightName: rightFile.name, conflicts: result.conflicts };
     } finally {
@@ -929,14 +1144,12 @@
   }
 
   async function merge(leftFile, rightFile, resolutions, highlightMode) {
-    const left = await A.extract(leftFile.buffer);
-    left.name = leftFile.name;
-    const right = await A.extract(rightFile.buffer);
-    right.name = rightFile.name;
+    const left = await extractNamed(leftFile, "Primo backup");
+    const right = await extractNamed(rightFile, "Secondo backup");
     const opened = openDatabases(left, right);
     let result;
     try {
-      const merger = new DatabaseMerger(opened.leftDb, opened.rightDb, left.manifest, right.manifest, resolutions || {}, highlightMode);
+      const merger = new DatabaseMerger(opened.leftDb, opened.rightDb, left.manifest, right.manifest, resolutions || {}, highlightMode, mergerOptions(left, right));
       result = merger.run();
     } finally {
       opened.leftDb.close();
