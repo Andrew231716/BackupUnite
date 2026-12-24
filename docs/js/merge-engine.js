@@ -1129,6 +1129,16 @@
     };
   }
 
+  function backupWarnings(left, right) {
+    const out = [];
+    [["Primo backup", left], ["Secondo backup", right]].forEach(function (pair) {
+      (pair[1].warnings || []).forEach(function (warning) {
+        out.push(pair[0] + " («" + pair[1].name + "»): " + warning);
+      });
+    });
+    return out;
+  }
+
   async function analyze(leftFile, rightFile, highlightMode) {
     const left = await extractNamed(leftFile, "Primo backup");
     const right = await extractNamed(rightFile, "Secondo backup");
@@ -1136,7 +1146,7 @@
     try {
       const merger = new DatabaseMerger(opened.leftDb, opened.rightDb, left.manifest, right.manifest, {}, highlightMode, mergerOptions(left, right));
       const result = merger.run();
-      return { leftName: leftFile.name, rightName: rightFile.name, conflicts: result.conflicts };
+      return { leftName: leftFile.name, rightName: rightFile.name, conflicts: result.conflicts, warnings: backupWarnings(left, right) };
     } finally {
       opened.leftDb.close();
       opened.rightDb.close();
@@ -1195,7 +1205,8 @@
       bookmarkConflicts: conflictCounts.bookmark,
       markingConflicts: conflictCounts.marking,
       noteConflicts: conflictCounts.note,
-      inputFieldConflicts: conflictCounts.inputField
+      inputFieldConflicts: conflictCounts.inputField,
+      warnings: backupWarnings(left, right)
     };
   }
 

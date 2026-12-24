@@ -1,4 +1,4 @@
-const APP_VERSION = "2026-12-18a";
+const APP_VERSION = "2026-12-24a";
 const THEME_KEY = "backup-unite-theme-v1";
 
 const KIND_META = {
@@ -45,6 +45,7 @@ const state = {
   resolutions: {},
   summary: null,
   error: "",
+  warnings: [],
   selectionMessage: "",
   storageMessage: "",
   downloadMessage: "",
@@ -329,6 +330,11 @@ function highlightPanel() {
             ? '<button type="button" class="secondary" data-action="primary">Riprova</button>' : "") +
           "</div>"
         : "") +
+      (state.warnings && state.warnings.length
+        ? state.warnings.map(function (warning) {
+            return '<div class="file-box" role="status" style="margin-top:12px"><p>' + escapeHtml(warning) + "</p></div>";
+          }).join("")
+        : "") +
     "</section>"
   );
 }
@@ -578,6 +584,7 @@ async function startAnalysis() {
       highlightMode: state.highlightMode
     });
     state.analysis = result.analysis;
+    state.warnings = result.analysis.warnings || [];
     state.busy = false;
     if (!state.analysis.conflicts.length) {
       await startFinalMerge();
@@ -619,6 +626,7 @@ async function startFinalMerge() {
       highlightMode: state.highlightMode
     });
     const summary = result.summary;
+    state.warnings = summary.warnings || state.warnings;
     const bytes = summary.bytes instanceof Uint8Array ? summary.bytes : new Uint8Array(summary.bytes);
     const filename = ensureJwLibraryName(summary.filename);
     const record = {
