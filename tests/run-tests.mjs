@@ -464,6 +464,127 @@ await test("hash diverso e database corrotto: rifiutato anche con conferma", asy
   );
 });
 
+await test("modale conflitti iPhone: 1 segnalibro, avvisi hash, velo ancorato alla viewport", async () => {
+  // Same shape as Andrea's 2026-12-24 screenshot: both backups confirmed
+  // despite a different hash, exactly one bookmark collision.
+  const sameExceptBookmark = `
+    UPDATE Note SET Title='Nota A', Content='Testo primo backup';
+    UPDATE InputField SET Value='valore-a';
+  `;
+  const leftMismatch = await makeBackup({
+    name: "UserdataBackup_2026-12-24_iPhone.jwlibrary",
+    hashTransform: () => "a".repeat(64),
+    sql: sameExceptBookmark + "UPDATE Bookmark SET Title='Segnalibro A';"
+  });
+  const rightMismatch = await makeBackup({
+    name: "UserdataBackup_2026-12-24_iPad.jwlibrary",
+    hashTransform: () => "b".repeat(64),
+    sql: sameExceptBookmark + "UPDATE Bookmark SET Title='Segnalibro B';"
+  });
+  const analysis = await Engine.analyze(leftMismatch, rightMismatch, "both", { allowHashMismatch: true });
+  assert.equal(analysis.conflicts.length, 1);
+  assert.equal(analysis.conflicts[0].kind, "bookmark");
+  assert.equal(analysis.warnings.length, 2);
+
+  const app = fs.readFileSync(path.join(docsDir, "js/app.js"), "utf8");
+  const styles = fs.readFileSync(path.join(docsDir, "styles.css"), "utf8");
+  // Root cause of the blocked screen: a transform kept on the tall .app
+  // container becomes the containing block for the fixed overlay, so the
+  // sheet lands at the bottom of the whole page and only the veil shows.
+  const appBlock = styles.match(/\.app \{([\s\S]*?)\n\}/)[1].replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.doesNotMatch(appBlock, /transform/);
+  const riseIn = styles.match(/@keyframes rise-in \{([\s\S]*?)\n\}/)[1];
+  assert.doesNotMatch(riseIn, /transform/);
+  // Overlay pinned to the viewport, sheet centered with its own scroll area
+  // and always-visible head/actions.
+  assert.match(styles, /\.overlay \{[^}]*position: fixed;[^}]*inset: 0;[^}]*height: 100dvh;[^}]*place-items: center;/);
+  assert.match(styles, /\.sheet \{[^}]*max-height: calc\(100dvh/);
+  assert.match(styles, /\.sheet-body \{[^}]*overflow-y: auto;[^}]*-webkit-overflow-scrolling: touch;/);
+  assert.match(styles, /\.sheet-head, \.sheet-actions \{ flex: 0 0 auto; \}/);
+  assert.match(app, /class="sheet-head"/);
+  assert.match(app, /class="sheet-body"/);
+  assert.match(app, /class="actions sheet-actions"/);
+  // No residual veil/lock when there is no conflict to show, and the
+  // singular grammar Andrea saw wrong in the screenshot.
+  assert.match(app, /document\.body\.classList\.toggle\("modal-open", Boolean\(sheetHtml\)\)/);
+  assert.match(app, /state\.resolverOpen = false;\s+state\.bulkOpen = false;/);
+  assert.match(app, /unresolved === 1 \? " conflitto" : " conflitti"/);
+  assert.match(app, /"Manca 1 scelta"/);
+});
+
+await test("tutti i tipi di conflitto insieme e risoluzione completa", async () => {
+  const allKinds = await makeBackup({
+    name: "all-kinds.jwlibrary",
+    date: "2026-08-17T10:00:00Z",
+    sql: `
+      UPDATE UserMark SET ColorIndex=4, Version=2;
+      UPDATE BlockRange SET EndToken=12;
+      UPDATE Note SET Title='Nota B', Content='Testo secondo backup';
+      UPDATE Bookmark SET Title='Segnalibro B';
+      UPDATE InputField SET Value='valore-b';
+    `
+  });
+  const analysis = await Engine.analyze(left, allKinds, "both");
+  assert.deepEqual(
+    analysis.conflicts.map((item) => item.kind).sort(),
+    ["bookmark", "inputField", "marking", "note"]
+  );
+  const resolutions = Object.fromEntries(analysis.conflicts.map((item) => [
+    item.id,
+    item.kind === "note" ? "both" : item.recommended
+  ]));
+  const summary = await Engine.merge(left, allKinds, resolutions, "both");
+  assert.equal(summary.bookmarkConflicts, 1);
+  assert.equal(summary.markingConflicts, 1);
+  assert.equal(summary.noteConflicts, 1);
+  assert.equal(summary.inputFieldConflicts, 1);
+  const extracted = await Archive.extract(summary.bytes);
+  assert.equal(extracted.hashVerified, true);
+});
+
+await test("elenco salvati: metadati senza caricare tutte le copie in memoria", async () => {
+  vm.runInThisContext(fs.readFileSync(path.join(docsDir, "js/storage.js"), "utf8"), { filename: "storage.js" });
+  const storage = globalThis.BackupUniteStorage;
+  const big = new Uint8Array(20 * 1024 * 1024);
+  const meta = storage.metadataOf({
+    id: "x", name: "copia.jwlibrary", modified: 1, size: big.byteLength, bytes: big
+  });
+  assert.equal(meta.hasBytes, true);
+  assert.equal(meta.size, big.byteLength);
+  assert.equal("bytes" in meta, false);
+  const source = fs.readFileSync(path.join(docsDir, "js/storage.js"), "utf8");
+  assert.match(source, /openCursor\(\)/);
+  assert.doesNotMatch(source, /store\.getAll\(\)/);
+  assert.match(source, /function rename\(id, name\)/);
+  const app = fs.readFileSync(path.join(docsDir, "js/app.js"), "utf8");
+  assert.match(app, /BackupUniteStorage\.get\(meta\.id\)/);
+  assert.match(app, /BackupUniteStorage\.rename\(item\.id/);
+  assert.doesNotMatch(app, /BackupUniteStorage\.save\(renamed\)/);
+});
+
+await test("backup grandi: analisi e unione con file multimediali pesanti", async () => {
+  const chunk = new Uint8Array(1024 * 1024);
+  for (let i = 0; i < chunk.length; i += 1) chunk[i] = (i * 31) % 251;
+  const asset = new Uint8Array(10 * 1024 * 1024);
+  for (let offset = 0; offset < asset.length; offset += chunk.length) asset.set(chunk, offset);
+  const same = `
+    UPDATE Note SET Title='Nota A', Content='Testo primo backup';
+    UPDATE Bookmark SET Title='Segnalibro A';
+    UPDATE InputField SET Value='valore-a';
+  `;
+  const bigLeft = await makeBackup({ name: "big-left.jwlibrary", sql: same, assets: { "media/big-left.bin": asset } });
+  const bigRight = await makeBackup({ name: "big-right.jwlibrary", sql: same, assets: { "media/big-right.bin": asset } });
+  const started = Date.now();
+  const analysis = await Engine.analyze(bigLeft, bigRight, "both");
+  assert.equal(analysis.conflicts.length, 0);
+  const summary = await Engine.merge(bigLeft, bigRight, {}, "both");
+  assert.ok(Date.now() - started < 30000, "analisi+unione grandi troppo lente");
+  const extracted = await Archive.extract(summary.bytes);
+  assert.equal(extracted.hashVerified, true);
+  assert.equal(extracted.files["media/big-left.bin"].byteLength, asset.byteLength);
+  assert.equal(extracted.files["media/big-right.bin"].byteLength, asset.byteLength);
+});
+
 await test("percorsi interni non sicuri rifiutati", async () => {
   const traversalDb = await makeBackup({
     name: "traversal.jwlibrary",
@@ -517,6 +638,13 @@ await test("struttura web, tema, PWA, header e storage compatibile", async () =>
   assert.match(styles, /prefers-reduced-motion/);
   assert.match(styles, /min-height: 44px/);
   assert.match(app, /Automatico/);
+  assert.match(app, /Nuova unione/);
+  assert.doesNotMatch(app, /Nuovo merge|motore di merge|Download avviato/);
+  assert.match(app, /files\.left\.buffer\.buffer, files\.right\.buffer\.buffer/);
+  assert.match(app, /event\.key !== "Tab"/);
+  assert.match(app, /state\.warnings = \[\];/);
+  assert.match(styles, /\.choice-head > span:first-child \{ min-width: 0; \}/);
+  assert.match(styles, /\.error-box button \{ display: block; width: 100%;/);
   assert.match(app, /delete-saved/);
   assert.match(app, /toggle-saved/);
   assert.match(app, /swap-files/);

@@ -14,7 +14,7 @@ async function ensureSql() {
     }).catch(function (error) {
       // Do not cache a failed start forever: the next tap must be able to retry.
       sqlReady = null;
-      throw new Error("Il motore di merge non si è avviato. Controlla la connessione, ricarica la pagina e riprova.");
+      throw new Error("Il motore di unione non si è avviato. Controlla la connessione, ricarica la pagina e riprova.");
     });
   }
   return sqlReady;
@@ -32,7 +32,8 @@ self.onmessage = async function (event) {
       self.postMessage({ id: data.id, ok: true, analysis: analysis });
     } else if (data.type === "merge") {
       const summary = await BackupUniteEngine.merge(data.left, data.right, data.resolutions, data.highlightMode, { allowHashMismatch: data.allowHashMismatch === true });
-      self.postMessage({ id: data.id, ok: true, summary: summary });
+      const transfer = summary && summary.bytes && summary.bytes.buffer ? [summary.bytes.buffer] : [];
+      self.postMessage({ id: data.id, ok: true, summary: summary }, transfer);
     } else {
       throw new Error("Operazione non riconosciuta. Ricarica la pagina e riprova.");
     }
