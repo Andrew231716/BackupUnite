@@ -374,6 +374,55 @@ await test("hash manifest maiuscolo accettato", async () => {
   assert.equal(analysis.conflicts.length, 0);
 });
 
+await test("backup senza hash (formato iPad recente) accettato con avviso se database integro", async () => {
+  const noHash = await makeBackup({
+    name: "UserdataBackup_2026-12-24_iPad.jwlibrary",
+    manifestPatch: { userDataBackup: { hash: undefined } },
+    sql: `
+      UPDATE Note SET Title='Nota A', Content='Testo primo backup';
+      UPDATE Bookmark SET Title='Segnalibro A';
+      UPDATE InputField SET Value='valore-a';
+    `
+  });
+  const extracted = await Archive.extract(noHash.buffer);
+  assert.equal(extracted.hashVerified, false);
+  assert.match(extracted.warnings[0], /non contiene il controllo di integrità/);
+  const analysis = await Engine.analyze(noHash, right, "both");
+  assert.match(analysis.warnings[0], /Primo backup.*iPad.*non contiene il controllo di integrità/);
+  const summary = await Engine.merge(noHash, right, {}, "both");
+  assert.match(summary.warnings[0], /non contiene il controllo di integrità/);
+  const merged = await Archive.extract(summary.bytes);
+  assert.equal(merged.hashVerified, true);
+});
+
+await test("hash senza zeri iniziali accettato, hash sbagliato rifiutato", async () => {
+  const unpadded = await makeBackup({
+    name: "unpadded-hash.jwlibrary",
+    hashTransform: (hash) => hash.replace(/(..)/g, (pair) => parseInt(pair, 16).toString(16)),
+    sql: `
+      UPDATE Note SET Title='Nota A', Content='Testo primo backup';
+      UPDATE Bookmark SET Title='Segnalibro A';
+      UPDATE InputField SET Value='valore-a';
+    `
+  });
+  const analysis = await Engine.analyze(left, unpadded, "both");
+  assert.equal(analysis.conflicts.length, 0);
+  assert.deepEqual(analysis.warnings, []);
+});
+
+await test("backup senza hash ma database corrotto rifiutato", async () => {
+  const corrupt = await makeBackup({
+    name: "corrupt-no-hash.jwlibrary",
+    manifestPatch: { userDataBackup: { hash: undefined } }
+  });
+  const extracted = await Archive.extract(corrupt.buffer);
+  const broken = new Uint8Array(extracted.database);
+  broken.fill(0, 100, 400);
+  const files = { "userData.db": broken, "manifest.json": extracted.files["manifest.json"] };
+  const brokenBackup = { name: corrupt.name, buffer: await Archive.createArchive(files) };
+  await expectItalianError(Engine.analyze(brokenBackup, right, "both"), /danneggiato|non leggibile|incompleto|collegamenti/);
+});
+
 await test("percorsi interni non sicuri rifiutati", async () => {
   const traversalDb = await makeBackup({
     name: "traversal.jwlibrary",

@@ -152,13 +152,26 @@
       throw archiveError("Backup non valido: manca il database interno.");
     }
 
+    // Alcuni backup JW Library recenti (visti da iPad) non scrivono
+    // userDataBackup.hash, oppure lo scrivono senza gli zeri iniziali di
+    // ogni byte, come già avviene per gli hash dei file multimediali.
+    // Se l'hash c'è e non corrisponde, il file è danneggiato: rifiuto.
+    // Se manca, non rifiutiamo un backup vero: sarà il controllo completo
+    // del database (integrità SQLite, collegamenti, schema 16) a decidere,
+    // e l'utente vede un avviso chiaro.
+    const warnings = [];
+    let hashVerified = false;
     const expectedHash = typeof backup.hash === "string" ? backup.hash.trim().toLowerCase() : "";
-    if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
-      throw archiveError("Backup non valido: manca il controllo di integrità del database.");
-    }
-    const actualHash = await sha256Hex(database);
-    if (actualHash !== expectedHash) {
-      throw archiveError("Il backup sembra danneggiato: il controllo di integrità non è superato. Non usarlo per il merge; scegli una copia integra.");
+    if (/^[0-9a-f]+$/.test(expectedHash)) {
+      const actualHash = await sha256Hex(database);
+      const actualHashUnpadded = await jwMediaHash(database);
+      if (actualHash !== expectedHash && actualHashUnpadded !== expectedHash) {
+        throw archiveError("Il backup sembra danneggiato: il controllo di integrità non è superato. Non usarlo per il merge; scegli una copia integra.");
+      }
+      hashVerified = true;
+    } else {
+      warnings.push("Questo backup non contiene il controllo di integrità scritto da JW Library. " +
+        "Lo accetto solo perché il database interno supera i controlli completi; tieni comunque una copia dell'originale.");
     }
 
     const assetNames = Object.keys(files).filter(function (name) {
@@ -169,7 +182,9 @@
       database: database,
       databaseName: storedDatabaseName,
       manifest: manifest,
-      assetNames: assetNames
+      assetNames: assetNames,
+      hashVerified: hashVerified,
+      warnings: warnings
     };
   }
 
