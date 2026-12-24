@@ -1106,9 +1106,9 @@
     }
   }
 
-  async function extractNamed(file, positionLabel) {
+  async function extractNamed(file, positionLabel, options) {
     try {
-      const backup = await A.extract(file && file.buffer);
+      const backup = await A.extract(file && file.buffer, options);
       backup.name = (file && file.name) || positionLabel;
       return backup;
     } catch (error) {
@@ -1116,6 +1116,7 @@
       const message = error && error.message ? error.message : "File non leggibile.";
       const wrapped = new Error(positionLabel + " («" + name + "»): " + message);
       wrapped.code = error && error.code;
+      wrapped.hashMismatch = Boolean(error && error.code === "hashMismatch");
       throw wrapped;
     }
   }
@@ -1139,9 +1140,9 @@
     return out;
   }
 
-  async function analyze(leftFile, rightFile, highlightMode) {
-    const left = await extractNamed(leftFile, "Primo backup");
-    const right = await extractNamed(rightFile, "Secondo backup");
+  async function analyze(leftFile, rightFile, highlightMode, options) {
+    const left = await extractNamed(leftFile, "Primo backup", options);
+    const right = await extractNamed(rightFile, "Secondo backup", options);
     const opened = openDatabases(left, right);
     try {
       const merger = new DatabaseMerger(opened.leftDb, opened.rightDb, left.manifest, right.manifest, {}, highlightMode, mergerOptions(left, right));
@@ -1153,9 +1154,9 @@
     }
   }
 
-  async function merge(leftFile, rightFile, resolutions, highlightMode) {
-    const left = await extractNamed(leftFile, "Primo backup");
-    const right = await extractNamed(rightFile, "Secondo backup");
+  async function merge(leftFile, rightFile, resolutions, highlightMode, options) {
+    const left = await extractNamed(leftFile, "Primo backup", options);
+    const right = await extractNamed(rightFile, "Secondo backup", options);
     const opened = openDatabases(left, right);
     let result;
     try {

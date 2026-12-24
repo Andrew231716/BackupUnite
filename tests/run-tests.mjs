@@ -357,7 +357,7 @@ await test("manifest mancante, schema diverso e hash errato", async () => {
     name: "bad-hash.jwlibrary",
     hashTransform: () => "0".repeat(64)
   });
-  await expectItalianError(Engine.analyze(badHash, right, "both"), /danneggiato.*integrità/);
+  await expectItalianError(Engine.analyze(badHash, right, "both"), /codice di controllo.*non corrisponde/);
 });
 
 await test("hash manifest maiuscolo accettato", async () => {
@@ -421,6 +421,47 @@ await test("backup senza hash ma database corrotto rifiutato", async () => {
   const files = { "userData.db": broken, "manifest.json": extracted.files["manifest.json"] };
   const brokenBackup = { name: corrupt.name, buffer: await Archive.createArchive(files) };
   await expectItalianError(Engine.analyze(brokenBackup, right, "both"), /danneggiato|non leggibile|incompleto|collegamenti/);
+});
+
+await test("hash diverso (backup iPhone vero 2026-12-24): conferma esplicita, mai in silenzio", async () => {
+  const mismatch = await makeBackup({
+    name: "UserdataBackup_2026-12-24_iPhone.jwlibrary",
+    hashTransform: () => "a".repeat(64),
+    sql: `
+      UPDATE Note SET Title='Nota A', Content='Testo primo backup';
+      UPDATE Bookmark SET Title='Segnalibro A';
+      UPDATE InputField SET Value='valore-a';
+    `
+  });
+  // Senza conferma: rifiuto con codice dedicato per il pulsante in app.
+  const refused = await Engine.analyze(mismatch, right, "both").catch((error) => error);
+  assert.equal(refused.code, "hashMismatch");
+  assert.match(refused.message, /Primo backup.*iPhone.*codice di controllo.*non corrisponde/);
+  // Con conferma esplicita e database integro: analisi e merge con avviso.
+  const analysis = await Engine.analyze(mismatch, right, "both", { allowHashMismatch: true });
+  assert.match(analysis.warnings[0], /Hai confermato di usare questo backup/);
+  const summary = await Engine.merge(mismatch, right, {}, "both", { allowHashMismatch: true });
+  assert.match(summary.warnings[0], /Hai confermato/);
+  const merged = await Archive.extract(summary.bytes);
+  assert.equal(merged.hashVerified, true);
+});
+
+await test("hash diverso e database corrotto: rifiutato anche con conferma", async () => {
+  const mismatch = await makeBackup({
+    name: "mismatch-corrupt.jwlibrary",
+    hashTransform: () => "b".repeat(64)
+  });
+  const extracted = await Archive.extract(mismatch.buffer, { allowHashMismatch: true });
+  const broken = new Uint8Array(extracted.database);
+  broken.fill(0, 100, 400);
+  const brokenBackup = {
+    name: mismatch.name,
+    buffer: await Archive.createArchive({ "userData.db": broken, "manifest.json": extracted.files["manifest.json"] })
+  };
+  await expectItalianError(
+    Engine.analyze(brokenBackup, right, "both", { allowHashMismatch: true }),
+    /danneggiato|non leggibile|incompleto|collegamenti/
+  );
 });
 
 await test("percorsi interni non sicuri rifiutati", async () => {

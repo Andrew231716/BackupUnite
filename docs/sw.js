@@ -1,7 +1,7 @@
 "use strict";
 
 // Bump together with APP_VERSION in js/app.js.
-const CACHE_NAME = "backup-unite-2026-12-24a";
+const CACHE_NAME = "backup-unite-2026-12-24b";
 const APP_SHELL = [
   "./",
   "./index.html",

@@ -1,4 +1,4 @@
-const APP_VERSION = "2026-12-24a";
+const APP_VERSION = "2026-12-24b";
 const THEME_KEY = "backup-unite-theme-v1";
 
 const KIND_META = {
@@ -55,7 +55,9 @@ const state = {
   resolverOpen: false,
   resolverIndex: 0,
   bulkOpen: false,
-  updateAvailable: false
+  updateAvailable: false,
+  hashMismatchPending: false,
+  allowHashMismatch: false
 };
 
 let worker = null;
@@ -86,7 +88,11 @@ function callWorker(payload, transfer) {
       if (!deferred) return;
       pending.delete(message.id);
       if (message.ok) deferred.resolve(message);
-      else deferred.reject(new Error(message.error || "Operazione non riuscita. Riprova."));
+      else {
+        const workerError = new Error(message.error || "Operazione non riuscita. Riprova.");
+        workerError.code = message.code || "";
+        deferred.reject(workerError);
+      }
     };
     worker.onerror = function () {
       failAllPending("Il motore di merge si è interrotto. Tocca di nuovo il pulsante per riprovare; i backup originali non sono stati modificati.");
@@ -326,6 +332,8 @@ function highlightPanel() {
         : "") +
       (state.error
         ? '<div class="error-box" role="alert"><p class="error">' + escapeHtml(state.error) + "</p>" +
+          (state.hashMismatchPending && state.files.length === 2 && !state.busy
+            ? '<button type="button" class="primary" data-action="use-anyway">Ho creato io questo backup: usalo comunque</button>' : "") +
           (state.files.length === 2 && !state.busy
             ? '<button type="button" class="secondary" data-action="primary">Riprova</button>' : "") +
           "</div>"
@@ -539,6 +547,7 @@ function receiveFiles(fileList) {
   }
 
   state.files = next;
+  state.allowHashMismatch = false; state.hashMismatchPending = false;
   clearMergeState();
   state.error = "";
   state.storageMessage = "";
@@ -581,7 +590,8 @@ async function startAnalysis() {
       type: "analyze",
       left: files.left,
       right: files.right,
-      highlightMode: state.highlightMode
+      highlightMode: state.highlightMode,
+      allowHashMismatch: state.allowHashMismatch
     });
     state.analysis = result.analysis;
     state.warnings = result.analysis.warnings || [];
@@ -597,6 +607,7 @@ async function startAnalysis() {
   } catch (error) {
     state.busy = false;
     state.error = error.message || "Analisi non riuscita. Riprova.";
+    state.hashMismatchPending = Boolean(error && error.code === "hashMismatch");
     render();
   }
 }
@@ -623,7 +634,8 @@ async function startFinalMerge() {
       left: files.left,
       right: files.right,
       resolutions: state.resolutions,
-      highlightMode: state.highlightMode
+      highlightMode: state.highlightMode,
+      allowHashMismatch: state.allowHashMismatch
     });
     const summary = result.summary;
     state.warnings = summary.warnings || state.warnings;
@@ -656,6 +668,7 @@ async function startFinalMerge() {
   } catch (error) {
     state.busy = false;
     state.error = error.message || "Creazione non riuscita. Riprova.";
+    state.hashMismatchPending = Boolean(error && error.code === "hashMismatch");
     render();
   }
 }
@@ -782,6 +795,7 @@ document.addEventListener("click", async function (event) {
     if (action === "remove-file") {
       const index = Number(button.getAttribute("data-index"));
       state.files = state.files.filter(function (_, i) { return i !== index; });
+      state.allowHashMismatch = false; state.hashMismatchPending = false;
       clearMergeState();
       state.error = "";
       state.selectionMessage = state.files.length === 1
@@ -791,6 +805,7 @@ document.addEventListener("click", async function (event) {
     }
     if (action === "swap-files" && state.files.length === 2) {
       state.files = [state.files[1], state.files[0]];
+      state.allowHashMismatch = false; state.hashMismatchPending = false;
       clearMergeState();
       state.error = "";
       state.selectionMessage = "Ordine scambiato: controlla quale backup è ora il 1° e quale il 2°.";
@@ -798,6 +813,7 @@ document.addEventListener("click", async function (event) {
     }
     if (action === "clear-files") {
       state.files = [];
+      state.allowHashMismatch = false; state.hashMismatchPending = false;
       clearMergeState();
       state.error = "";
       state.selectionMessage = "";
@@ -807,9 +823,17 @@ document.addEventListener("click", async function (event) {
     }
     if (action === "highlight") {
       state.highlightMode = button.getAttribute("data-mode");
+      state.allowHashMismatch = false; state.hashMismatchPending = false;
       clearMergeState();
       state.error = "";
       render();
+    }
+    if (action === "use-anyway") {
+      state.allowHashMismatch = true;
+      state.hashMismatchPending = false;
+      state.error = "";
+      if (!state.analysis) await startAnalysis();
+      else await startFinalMerge();
     }
     if (action === "primary") {
       if (!state.analysis) await startAnalysis();
@@ -863,6 +887,7 @@ document.addEventListener("click", async function (event) {
     }
     if (action === "reset") {
       state.files = [];
+      state.allowHashMismatch = false; state.hashMismatchPending = false;
       clearMergeState();
       state.highlightMode = "both";
       state.error = "";

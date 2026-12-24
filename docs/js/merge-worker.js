@@ -28,10 +28,10 @@ self.onmessage = async function (event) {
     }
     await ensureSql();
     if (data.type === "analyze") {
-      const analysis = await BackupUniteEngine.analyze(data.left, data.right, data.highlightMode);
+      const analysis = await BackupUniteEngine.analyze(data.left, data.right, data.highlightMode, { allowHashMismatch: data.allowHashMismatch === true });
       self.postMessage({ id: data.id, ok: true, analysis: analysis });
     } else if (data.type === "merge") {
-      const summary = await BackupUniteEngine.merge(data.left, data.right, data.resolutions, data.highlightMode);
+      const summary = await BackupUniteEngine.merge(data.left, data.right, data.resolutions, data.highlightMode, { allowHashMismatch: data.allowHashMismatch === true });
       self.postMessage({ id: data.id, ok: true, summary: summary });
     } else {
       throw new Error("Operazione non riconosciuta. Ricarica la pagina e riprova.");
@@ -40,7 +40,8 @@ self.onmessage = async function (event) {
     self.postMessage({
       id: data.id,
       ok: false,
-      error: error && error.message ? error.message : "Operazione non riuscita. Riprova."
+      error: error && error.message ? error.message : "Operazione non riuscita. Riprova.",
+      code: error && error.code ? error.code : ""
     });
   }
 };
