@@ -165,7 +165,7 @@
     // non è più un rifiuto definitivo, ma non viene mai accettato in
     // silenzio: serve la conferma esplicita dell'utente
     // (options.allowHashMismatch) e restano obbligatori i controlli
-    // completi del database prima del merge.
+    // completi del database prima dell’unione.
     const warnings = [];
     let hashVerified = false;
     const expectedHash = typeof backup.hash === "string" ? backup.hash.trim().toLowerCase() : "";
@@ -176,7 +176,7 @@
         if (!options || options.allowHashMismatch !== true) {
           const mismatch = archiveError("Il codice di controllo scritto da JW Library non corrisponde al database interno. " +
             "Può succedere con backup veri appena creati, ma anche se il file è stato modificato. " +
-            "Se hai appena creato tu questo backup in JW Library, puoi usarlo comunque: il database verrà controllato per intero prima del merge.");
+            "Se hai appena creato tu questo backup in JW Library, puoi usarlo comunque: il database verrà controllato per intero prima dell’unione.");
           mismatch.code = "hashMismatch";
           throw mismatch;
         }

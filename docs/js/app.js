@@ -1,4 +1,4 @@
-const APP_VERSION = "2026-12-24b";
+const APP_VERSION = "2026-12-24c";
 const THEME_KEY = "backup-unite-theme-v1";
 
 const KIND_META = {
@@ -80,7 +80,7 @@ function callWorker(payload, transfer) {
     try {
       worker = new Worker("js/merge-worker.js");
     } catch (error) {
-      return Promise.reject(new Error("Il motore di merge non è disponibile in questo browser. Ricarica la pagina e riprova."));
+      return Promise.reject(new Error("Il motore di unione non è disponibile in questo browser. Ricarica la pagina e riprova."));
     }
     worker.onmessage = function (event) {
       const message = event.data || {};
@@ -95,10 +95,10 @@ function callWorker(payload, transfer) {
       }
     };
     worker.onerror = function () {
-      failAllPending("Il motore di merge si è interrotto. Tocca di nuovo il pulsante per riprovare; i backup originali non sono stati modificati.");
+      failAllPending("Il motore di unione si è interrotto. Tocca di nuovo il pulsante per riprovare; i backup originali non sono stati modificati.");
     };
     worker.onmessageerror = function () {
-      failAllPending("Il motore di merge ha restituito una risposta non leggibile. Tocca di nuovo il pulsante per riprovare.");
+      failAllPending("Il motore di unione ha restituito una risposta non leggibile. Tocca di nuovo il pulsante per riprovare.");
     };
   }
   const id = ++requestId;
@@ -108,7 +108,7 @@ function callWorker(payload, transfer) {
       worker.postMessage(Object.assign({ id: id }, payload), transfer || []);
     } catch (error) {
       pending.delete(id);
-      reject(new Error("Non riesco a inviare i backup al motore di merge. Ricarica la pagina e riprova."));
+      reject(new Error("Non riesco a inviare i backup al motore di unione. Ricarica la pagina e riprova."));
     }
   });
 }
@@ -190,7 +190,7 @@ function pickButtonLabel() {
 function primaryLabel() {
   if (!state.analysis) return "Analizza conflitti";
   const unresolved = state.analysis.conflicts.filter(function (item) { return !state.resolutions[item.id]; }).length;
-  if (unresolved > 0) return "Risolvi " + unresolved + " conflitti";
+  if (unresolved > 0) return "Risolvi " + unresolved + (unresolved === 1 ? " conflitto" : " conflitti");
   return "Crea e verifica il backup";
 }
 
@@ -210,7 +210,7 @@ function conflictSummary() {
       '<h2 id="conflicts-title">Collisioni trovate <span>' + state.analysis.conflicts.length + "</span></h2>" +
       rows +
       '<p class="' + (unresolved ? "error" : "ok-line") + '">' +
-        (unresolved ? "Mancano " + unresolved + " scelte" : "Tutte le scelte sono state confermate") +
+        (unresolved ? (unresolved === 1 ? "Manca 1 scelta" : "Mancano " + unresolved + " scelte") : "Tutte le scelte sono state confermate") +
       "</p>" +
       '<button type="button" class="secondary full" data-action="open-resolver" ' + (state.busy ? "disabled" : "") + ">" +
         (unresolved ? "Scegli cosa conservare" : "Rivedi le scelte") + "</button>" +
@@ -224,7 +224,7 @@ function resultCard() {
   const resolved = summary.bookmarkConflicts + summary.markingConflicts + summary.noteConflicts + summary.inputFieldConflicts;
   return (
     '<section class="panel" aria-labelledby="result-title">' +
-      '<h2 id="result-title">Backup verificato <span>schema 16</span></h2>' +
+      '<h2 id="result-title">Backup verificato <span>controllato</span></h2>' +
       '<p class="ok-line">Pronto per il ripristino in JW Library</p>' +
       '<div class="grid">' +
         stat("Note", summary.notes) +
@@ -234,7 +234,7 @@ function resultCard() {
         stat("Elementi playlist", summary.playlistItems) +
         stat("Media", summary.media) +
       "</div>" +
-      '<p class="caption">Integrità SQLite OK · 0 collegamenti non validi · media e miniature presenti</p>' +
+      '<p class="caption">Controllo interno superato · nessun collegamento rotto · media e miniature presenti</p>' +
       '<p class="caption">Sottolineature: ' + escapeHtml(highlightTitle(state.highlightMode).toLowerCase()) + "</p>" +
       (resolved ? '<p class="caption">Sono state applicate le tue scelte a ' + resolved + (resolved === 1 ? " conflitto: " : " conflitti: ") +
         summary.bookmarkConflicts + (summary.bookmarkConflicts === 1 ? " segnalibro, " : " segnalibri, ") +
@@ -262,20 +262,20 @@ function stat(label, value) {
 function savedCard() {
   const visible = state.showAllSaved ? state.saved : state.saved.slice(0, 8);
   const items = visible.map(function (item) {
-    const bytes = savedBytes(item);
+    const readable = Boolean(item && (item.hasBytes || savedBytes(item)));
     const name = item && item.name ? String(item.name) : "Backup senza nome.jwlibrary";
     const id = item && item.id != null ? String(item.id) : "";
-    const size = item && Number.isFinite(Number(item.size)) ? Number(item.size) : (bytes ? bytes.byteLength : NaN);
+    const size = item && Number.isFinite(Number(item.size)) ? Number(item.size) : NaN;
     return (
       '<div class="backup-item">' +
         '<div class="backup-main">' +
           '<strong class="backup-name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + "</strong>" +
           '<div class="caption">' + formatDate(item && item.modified) + " · " + BackupUniteStorage.formatSize(size) +
-            (bytes ? "" : " · copia non leggibile in questo browser") + "</div>" +
+            (readable ? "" : " · copia non leggibile in questo browser") + "</div>" +
         "</div>" +
         '<div class="backup-actions">' +
           '<button type="button" class="secondary" data-action="download-saved" data-id="' + escapeHtml(id) + '" ' +
-            (state.busy || !bytes ? "disabled" : "") + ">Scarica</button>" +
+            (state.busy || !readable ? "disabled" : "") + ">Scarica</button>" +
           '<button type="button" class="secondary" data-action="rename-saved" data-id="' + escapeHtml(id) + '" ' +
             (state.busy ? "disabled" : "") + ">Rinomina</button>" +
           '<button type="button" class="secondary danger" data-action="delete-saved" data-id="' + escapeHtml(id) + '" ' +
@@ -374,11 +374,13 @@ function resolverSheet() {
   }
   return (
     '<div class="overlay" data-action-overlay="close-resolver"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="resolver-title">' +
-      '<div class="row space"><strong id="resolver-title">' + KIND_META[conflict.kind].singular + '</strong>' +
+      '<div class="sheet-head"><div class="row space"><strong id="resolver-title">' + KIND_META[conflict.kind].singular + '</strong>' +
         '<button type="button" class="secondary" data-action="close-resolver">Chiudi</button></div>' +
       '<div class="progress" style="margin:12px 0" role="progressbar" aria-label="Conflitti risolti" aria-valuemin="0" aria-valuemax="' +
         conflicts.length + '" aria-valuenow="' + resolvedCount + '"><span style="width:' + percent + '%"></span></div>' +
-      '<p class="caption">' + (state.resolverIndex + 1) + " di " + conflicts.length + " · " + resolvedCount + " risolti</p>" +
+      '<p class="caption">' + (state.resolverIndex + 1) + " di " + conflicts.length + " · " + resolvedCount +
+        (resolvedCount === 1 ? " risolto" : " risolti") + "</p></div>" +
+      '<div class="sheet-body">' +
       '<div class="context"><div class="caption">Dove si trova</div><div>' + escapeHtml(conflict.context) + "</div></div>" +
       choice("left", conflict.left, state.analysis.leftName) +
       choice("right", conflict.right, state.analysis.rightName) +
@@ -390,7 +392,8 @@ function resolverSheet() {
         : "") +
       '<button type="button" class="secondary full" data-action="toggle-bulk" aria-expanded="' + state.bulkOpen + '">Applica la stessa scelta a più conflitti</button>' +
       (state.bulkOpen ? bulkMenu(conflict) : "") +
-      '<div class="actions" style="margin-top:12px">' +
+      "</div>" +
+      '<div class="actions sheet-actions">' +
         '<button type="button" class="secondary" data-action="prev-conflict" ' + (state.resolverIndex === 0 ? "disabled" : "") + ">Indietro</button>" +
         '<button type="button" class="primary" data-action="continue-conflict" ' + (!selected ? "disabled" : "") + ">" +
           (resolvedCount === conflicts.length ? "Conferma e crea" : "Continua") +
@@ -428,7 +431,27 @@ function themeControl() {
   "</div>";
 }
 
+function focusWithoutScrolling(element) {
+  if (!element) return;
+  try {
+    element.focus({ preventScroll: true });
+  } catch (ignored) {
+    element.focus();
+  }
+}
+
 function render() {
+  // Never leave a dark veil or a locked page behind: the resolver can stay
+  // open only while it has a real conflict to show.
+  if (state.resolverOpen) {
+    const conflicts = state.analysis && state.analysis.conflicts;
+    if (!conflicts || !conflicts.length) {
+      state.resolverOpen = false;
+      state.bulkOpen = false;
+    } else if (state.resolverIndex < 0 || state.resolverIndex >= conflicts.length) {
+      state.resolverIndex = 0;
+    }
+  }
   const app = $("app");
   const active = document.activeElement;
   let focusSelector = null;
@@ -441,6 +464,7 @@ function render() {
   }
 
   app.setAttribute("aria-busy", state.busy ? "true" : "false");
+  const sheetHtml = resolverSheet();
   app.innerHTML =
     '<header class="hero">' +
       brandMark() +
@@ -455,7 +479,7 @@ function render() {
           '<button type="button" class="secondary full" data-action="reload-update" ' + (state.busy ? "disabled" : "") + ">Ricarica ora</button></section>"
         : "") +
       '<section class="panel" aria-labelledby="new-merge-title">' +
-        '<h2 id="new-merge-title">Nuovo merge</h2>' +
+        '<h2 id="new-merge-title">Nuova unione</h2>' +
         '<p class="muted">Scegli due file .jwlibrary. Su iPhone, se i file sembrano non selezionabili, apri «Sfoglia» e sceglili uno alla volta: il filtro del sistema non riconosce sempre l’estensione.</p>' +
         selectedNames() +
         (state.selectionMessage ? '<p class="ok-line" role="status">' + escapeHtml(state.selectionMessage) + "</p>" : "") +
@@ -476,21 +500,21 @@ function render() {
       '<p class="note">Prima di eliminare gli originali, controlla in JW Library alcune note, evidenziazioni, segnalibri e ogni playlist.</p>' +
       '<footer class="footer">Versione ' + APP_VERSION + " · I file vengono uniti sul dispositivo, senza inviarli a un server.</footer>" +
     "</div>" +
-    resolverSheet();
+    sheetHtml;
 
-  document.body.classList.toggle("modal-open", state.resolverOpen);
-  if (state.resolverOpen) {
+  document.body.classList.toggle("modal-open", Boolean(sheetHtml));
+  if (sheetHtml) {
     const selectedChoice = app.querySelector('.choice[aria-pressed="true"]');
     const close = app.querySelector('[data-action="close-resolver"]');
     const target = selectedChoice || close;
-    if (target && (!active || !app.contains(active) || active === document.body)) target.focus();
+    if (target && (!active || !app.contains(active) || active === document.body)) focusWithoutScrolling(target);
     else if (focusSelector) {
       const restored = app.querySelector(focusSelector);
-      if (restored && !restored.disabled) restored.focus();
+      if (restored && !restored.disabled) focusWithoutScrolling(restored);
     }
   } else if (focusSelector) {
     const restored = app.querySelector(focusSelector);
-    if (restored && !restored.disabled) restored.focus();
+    if (restored && !restored.disabled) focusWithoutScrolling(restored);
   }
 }
 
@@ -501,6 +525,7 @@ function clearMergeState() {
   state.resolverOpen = false;
   state.bulkOpen = false;
   state.downloadMessage = "";
+  state.warnings = [];
 }
 
 function receiveFiles(fileList) {
@@ -592,7 +617,7 @@ async function startAnalysis() {
       right: files.right,
       highlightMode: state.highlightMode,
       allowHashMismatch: state.allowHashMismatch
-    });
+    }, [files.left.buffer.buffer, files.right.buffer.buffer]);
     state.analysis = result.analysis;
     state.warnings = result.analysis.warnings || [];
     state.busy = false;
@@ -636,7 +661,7 @@ async function startFinalMerge() {
       resolutions: state.resolutions,
       highlightMode: state.highlightMode,
       allowHashMismatch: state.allowHashMismatch
-    });
+    }, [files.left.buffer.buffer, files.right.buffer.buffer]);
     const summary = result.summary;
     state.warnings = summary.warnings || state.warnings;
     const bytes = summary.bytes instanceof Uint8Array ? summary.bytes : new Uint8Array(summary.bytes);
@@ -736,7 +761,7 @@ function downloadMessageFor(result, filename) {
   if (result === "cancelled") return "Condivisione annullata: «" + filename + "» è ancora qui, puoi riprovare quando vuoi.";
   if (result === "saved") return "Copia salvata come «" + filename + "».";
   if (result === "share") return "Se hai scelto «Salva su File», trovi «" + filename + "» nella cartella selezionata.";
-  return "Download avviato: cerca «" + filename + "» tra i download del browser o nell’app File.";
+  return "Scaricamento avviato: cerca «" + filename + "» tra gli scaricamenti del browser o nell’app File.";
 }
 
 function applyBulk(scope, side) {
@@ -902,7 +927,8 @@ document.addEventListener("click", async function (event) {
       render();
     }
     if (action === "download-saved") {
-      const item = state.saved.find(function (entry) { return String(entry.id) === button.getAttribute("data-id"); });
+      const meta = state.saved.find(function (entry) { return String(entry.id) === button.getAttribute("data-id"); });
+      const item = meta ? await BackupUniteStorage.get(meta.id) : null;
       const bytes = savedBytes(item);
       if (!item || !bytes) throw new Error("Questa copia conservata non è leggibile in questo browser. Non è stata eliminata.");
       const result = await downloadBytes(item.name, bytes);
@@ -916,8 +942,7 @@ document.addEventListener("click", async function (event) {
       const next = prompt("Nome del backup", String(item.name || "").replace(/\.jwlibrary$/i, "").replace(/\.zip$/i, ""));
       if (next == null) return;
       if (!next.trim()) throw new Error("Inserisci un nome valido per il backup.");
-      const renamed = Object.assign({}, item, { name: uniqueSavedName(next, item.id) });
-      await BackupUniteStorage.save(renamed);
+      const renamed = await BackupUniteStorage.rename(item.id, uniqueSavedName(next, item.id));
       if (state.summary && String(state.summary.id) === String(item.id)) state.summary.filename = renamed.name;
       state.storageMessage = "Backup rinominato in «" + renamed.name + "».";
       state.error = "";
@@ -941,7 +966,28 @@ document.addEventListener("click", async function (event) {
 });
 
 document.addEventListener("keydown", function (event) {
-  if (event.key === "Escape" && state.resolverOpen) closeResolver();
+  if (!state.resolverOpen) return;
+  if (event.key === "Escape") {
+    closeResolver();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const sheet = document.querySelector(".sheet");
+  if (!sheet) return;
+  const focusable = Array.from(sheet.querySelectorAll("button:not(:disabled)"));
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    focusWithoutScrolling(last);
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    focusWithoutScrolling(first);
+  } else if (!sheet.contains(document.activeElement)) {
+    event.preventDefault();
+    focusWithoutScrolling(first);
+  }
 });
 
 window.addEventListener("beforeunload", function (event) {

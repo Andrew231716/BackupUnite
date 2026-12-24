@@ -88,12 +88,16 @@ body::before {
   margin: 0 auto;
   padding: max(20px, env(safe-area-inset-top)) 0 calc(56px + env(safe-area-inset-bottom));
   position: relative;
+  /* Opacity only: a transform here (even translateY(0) kept by animation
+     fill) makes this tall container the containing block for the fixed
+     conflict overlay, pushing the sheet to the bottom of the whole page
+     and leaving only the dark veil on screen (iPhone, 2026-12-24). */
   animation: rise-in 420ms ease-out both;
 }
 
 @keyframes rise-in {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .hero {
@@ -375,6 +379,7 @@ button:focus-visible, a:focus-visible {
   background: var(--paper-2);
 }
 .error-box .error { margin: 0 0 10px; }
+.error-box button { display: block; width: 100%; margin-top: 8px; }
 .ok-line { color: var(--green); font-size: 0.92rem; line-height: 1.45; overflow-wrap: anywhere; }
 .note {
   color: var(--muted);
@@ -420,11 +425,14 @@ button:focus-visible, a:focus-visible {
 .overlay {
   position: fixed;
   inset: 0;
+  height: 100vh;
+  height: 100dvh;
   background: rgba(7, 21, 39, 0.56);
   display: grid;
-  place-items: end center;
+  place-items: center;
   padding: max(12px, env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom));
   z-index: 20;
+  overflow: hidden;
   animation: fade-in 180ms ease-out;
 }
 
@@ -435,16 +443,34 @@ button:focus-visible, a:focus-visible {
 
 .sheet {
   width: min(760px, 100%);
+  max-height: calc(100vh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-  overflow: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--paper-2);
   border: 1px solid var(--line);
   border-radius: 22px 22px 16px 16px;
   padding: 18px;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.22);
   animation: sheet-up 240ms ease-out;
+}
+
+.sheet-head, .sheet-actions { flex: 0 0 auto; }
+.sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding-right: 2px;
+}
+.sheet-actions {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  background: var(--paper-2);
 }
 
 @keyframes sheet-up {
@@ -462,6 +488,7 @@ button:focus-visible, a:focus-visible {
   font-weight: 500;
 }
 .choice-head { align-items: flex-start; }
+.choice-head > span:first-child { min-width: 0; }
 .choice-file {
   display: block;
   overflow-wrap: anywhere;
