@@ -70,7 +70,7 @@
     return name === ".DS_Store" || name.startsWith("__MACOSX/") || name.endsWith("/.DS_Store");
   }
 
-  async function extract(buffer) {
+  async function extract(buffer, options) {
     if (!buffer || !buffer.byteLength) {
       throw archiveError("Il file è vuoto. Scegli un backup .jwlibrary valido e riprova.");
     }
@@ -155,10 +155,17 @@
     // Alcuni backup JW Library recenti (visti da iPad) non scrivono
     // userDataBackup.hash, oppure lo scrivono senza gli zeri iniziali di
     // ogni byte, come già avviene per gli hash dei file multimediali.
-    // Se l'hash c'è e non corrisponde, il file è danneggiato: rifiuto.
     // Se manca, non rifiutiamo un backup vero: sarà il controllo completo
     // del database (integrità SQLite, collegamenti, schema 16) a decidere,
     // e l'utente vede un avviso chiaro.
+    // Backup vero iPhone 2026-12-24: hash presente ma diverso dallo
+    // SHA-256 del database interno, con zip (CRC) e database integri e
+    // hash multimediali tutti corrispondenti: JW Library ha scritto
+    // l'hash di una copia precedente del database. Perciò un hash diverso
+    // non è più un rifiuto definitivo, ma non viene mai accettato in
+    // silenzio: serve la conferma esplicita dell'utente
+    // (options.allowHashMismatch) e restano obbligatori i controlli
+    // completi del database prima del merge.
     const warnings = [];
     let hashVerified = false;
     const expectedHash = typeof backup.hash === "string" ? backup.hash.trim().toLowerCase() : "";
@@ -166,9 +173,18 @@
       const actualHash = await sha256Hex(database);
       const actualHashUnpadded = await jwMediaHash(database);
       if (actualHash !== expectedHash && actualHashUnpadded !== expectedHash) {
-        throw archiveError("Il backup sembra danneggiato: il controllo di integrità non è superato. Non usarlo per il merge; scegli una copia integra.");
+        if (!options || options.allowHashMismatch !== true) {
+          const mismatch = archiveError("Il codice di controllo scritto da JW Library non corrisponde al database interno. " +
+            "Può succedere con backup veri appena creati, ma anche se il file è stato modificato. " +
+            "Se hai appena creato tu questo backup in JW Library, puoi usarlo comunque: il database verrà controllato per intero prima del merge.");
+          mismatch.code = "hashMismatch";
+          throw mismatch;
+        }
+        warnings.push("Hai confermato di usare questo backup anche se il codice di controllo di JW Library non corrisponde. " +
+          "Il database interno ha superato i controlli completi; tieni comunque una copia dell'originale.");
+      } else {
+        hashVerified = true;
       }
-      hashVerified = true;
     } else {
       warnings.push("Questo backup non contiene il controllo di integrità scritto da JW Library. " +
         "Lo accetto solo perché il database interno supera i controlli completi; tieni comunque una copia dell'originale.");
